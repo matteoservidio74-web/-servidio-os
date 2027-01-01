@@ -62,7 +62,7 @@ async function load(){
  const wid=S.workspace;
  const yr=Number(today().slice(0,4));
  const [sites,hours,costs,laborAdjustments,schedule,receipts,invoices,estimates,estimateDocuments,materials,items,equipment,profile,params,deadlines,payments]=await Promise.all([
- sb.from('sites').select('id,name,client_name,location,notes,status,contract_value,invoiced_amount,collected_amount,data_completeness,planned_start_date,planned_end_date,estimated_workdays,workspace_id,deleted_at').eq('workspace_id',wid).order('name'),
+ sb.from('sites').select('id,name,client_name,location,notes,status,contract_value,payment_plan,invoiced_amount,collected_amount,data_completeness,planned_start_date,planned_end_date,estimated_workdays,workspace_id,deleted_at').eq('workspace_id',wid).order('name'),
  sb.from('time_entries').select('id,site_id,work_date,hours,hourly_cost,worker_name_snapshot,payable_hours,cost_amount_override,payment_status,is_payable,note').eq('workspace_id',wid).order('work_date',{ascending:false}).limit(5000),
  sb.from('cost_entries').select('id,site_id,category,description,amount,paid,due_date,entry_date').eq('workspace_id',wid).order('entry_date',{ascending:false}).limit(3000),
  sb.from('site_labor_adjustments').select('id,site_id,worker_name,period_label,hours,amount,paid,note,created_at').eq('workspace_id',wid).order('created_at',{ascending:false}).limit(3000),
@@ -143,6 +143,71 @@ function sitesPage(){
 function siteEstimateDocuments(siteId){const estimateIds=new Set(S.estimates.filter(x=>x.converted_site_id===siteId).map(x=>x.id));return S.estimateDocuments.filter(x=>estimateIds.has(x.estimate_id))}
 function siteDocButton(doc,label){return `<button class="secondary" type="button" onclick="appOpenDocument('${esc(doc.id)}')">${label}</button>`}
 function siteMetricButton(kind,label,value,detail){return `<button type="button" class="metric metric-button ${S.siteDocumentPanel===kind?'on':''}" onclick="appSiteDocuments('${kind}')"><small>${esc(label)}</small><b>${value}</b><em>${esc(detail)}</em></button>`}
+// Payment plans describe a contract. They never create invoices or cash receipts.
+function planAmounts(rows,received){
+ let cash=Math.max(0,received);
+ return rows.map((r,i)=>{
+  const paid=Math.min(cash,r.cents);cash-=paid;
+  return {...r,index:i,paid,remaining:r.cents-paid};
+ });
+}
+function planSplit(price,weights){
+ let allocated=0;
+ const names=weights.length===3?['Primo acconto','Secondo acconto','Saldo finale']:weights.length===2?['Primo acconto','Saldo finale']:['Saldo finale'];
+ const phases=weights.length===3?['Prima dei lavori','A metà lavori','A fine lavori']:weights.length===2?['Prima dei lavori','A fine lavori']:['A fine lavori'];
+ return weights.map((p,i)=>{const cents=i===weights.length-1?price-allocated:Math.round(price*p/100);allocated+=cents;return {label:names[i],phase:phases[i],cents}});
+}
+function planInputRow(r={}){
+ return '<fieldset class="plan-row" style="margin:10px 0;padding:12px;border:1px solid #dfe7e2;border-radius:12px;min-width:0"><legend>Rata</legend><label>Nome rata<input name="label" maxlength="70" required placeholder="Es. Secondo acconto" value="'+esc(r.label||'')+'"></label><label>Quando è prevista<input name="phase" maxlength="100" placeholder="Es. a metà lavori" value="'+esc(r.phase||'')+'"></label><div class="grid2"><label>Importo da preventivo (€)<input name="amount" type="number" step=".01" min=".01" required value="'+(r.cents?(r.cents/100).toFixed(2):'')+'"></label><label>Data, se nota<input name="due" type="date" value="'+esc(r.date||'')+'"></label></div><button type="button" class="secondary" onclick="this.closest(\'fieldset\').remove()">Rimuovi rata</button></fieldset>';
+}
+function planEditor(s,rows,price){
+ if(!price)return '<small>Per impostare le rate, indica prima il valore del cantiere.</small>';
+ return '<details id="plan-editor"><summary style="cursor:pointer;font-weight:700;color:var(--g);padding:10px 0">'+(rows.length?'Modifica piano':'Imposta piano dal preventivo')+'</summary><form class="form" id="site-plan-form" onsubmit="appSavePlan(event)"><p>Inserisci gli importi concordati prima degli acconti. La somma deve essere '+money(price/100)+'.</p><label>Compila le rate con uno schema<select aria-label="Schema rate" onchange="appPlanPreset(this.value);this.value=\'\'"><option value="">Scegli uno schema…</option><option value="60/30/10">60% / 30% / 10%</option><option value="60/40">60% / 40%</option><option value="50/50">50% / 50%</option><option value="100">Solo saldo</option></select></label><div id="plan-lines">'+(rows.length?rows.map(planInputRow).join(''):planInputRow())+'</div><div class="mini-actions"><button type="button" class="secondary" onclick="appAddPlanRow()">＋ Aggiungi rata</button><button type="submit" class="primary">Salva piano</button></div><small role="status" id="plan-error" style="color:var(--red)"></small></form></details>';
+}
+function sitePlanPanel(s,t,b){
+ const saved=Array.isArray(s.payment_plan)?s.payment_plan:[],editor=planEditor(s,saved,b.price);
+ if(!saved.length)return card('Piano pagamenti','<p>Le rate del preventivo non sono ancora impostate.</p>'+editor);
+ const rows=planAmounts(saved,b.paid),next=rows.find(x=>x.remaining>0),planned=rows.reduce((n,x)=>n+x.cents,0),open=rows.reduce((n,x)=>n+x.remaining,0);
+ const difference=b.price-planned;
+ const warning=difference?'<p class="notice">Il valore cantiere è cambiato: differenza rispetto al piano '+money(difference/100)+'. Controlla gli extra e aggiorna le rate.</p>':'';
+ const details=rows.map(r=>{
+  const status=r.remaining===0?'Coperta':r.paid?'Parzialmente coperta':'Prevista';
+  return item(r.label,[r.phase,r.date?dateLabel(r.date):'',status,'Da preventivo '+money(r.cents/100),r.paid?'Già coperti '+money(r.paid/100):''].filter(Boolean).join(' · '),r.remaining?money(r.remaining/100)+'<small>da incassare</small>':'<span class="badge">Incassata</span>');
+ }).join('');
+ const last=t.receipts.length===1&&t.receipts[0].received_date?dateLabel(t.receipts[0].received_date)+' · '+t.receipts[0].received_date.slice(0,4):'Tutti gli anni';
+ const cash=item('Già incassato sul cantiere',last,money(b.paid/100));
+ const upcoming=next?item('Prossimo incasso · '+next.label,[next.phase,next.date?dateLabel(next.date):'Data da definire'].filter(Boolean).join(' · '),money(next.remaining/100)):'<p><b>Tutte le rate del piano sono coperte.</b></p>';
+ const issue=(Math.abs(t.registeredReceived-t.receiptTotal)>.009||t.receipts.some(x=>!x.date_confirmed))?'<p class="notice">Piano calcolato sull’incassato in scheda: verifica le ricevute nel dettaglio incassi.</p>':'';
+ return card('Piano pagamenti',cash+upcoming+details+item('Totale rate ancora da incassare','Gli incassi coprono le rate in ordine. Un acconto più alto riduce la rata successiva.',money(open/100))+warning+issue+(next?'<button type="button" class="secondary" onclick="appPlanReceipt()">Registra incasso</button>':'')+editor);
+}
+window.appPlanPreset=value=>{
+ const patterns={'60/30/10':[60,30,10],'60/40':[60,40],'50/50':[50,50],'100':[100]};
+ const s=site(S.siteDetailId),el=$('#plan-lines');if(!s||!el||!patterns[value])return;
+ el.innerHTML=planSplit(siteBalance(s).price,patterns[value]).map(planInputRow).join('');
+};
+window.appAddPlanRow=()=>{const el=$('#plan-lines');if(!el)return;if(el.children.length>=12){toast('Puoi inserire fino a 12 rate');return}el.insertAdjacentHTML('beforeend',planInputRow())};
+window.appSavePlan=async e=>{
+ e.preventDefault();const form=e.currentTarget,button=form.querySelector('button[type="submit"]'),msg=form.querySelector('#plan-error'),s=site(S.siteDetailId);
+ if(!s||button.disabled)return;
+ const rows=Array.from(form.querySelectorAll('.plan-row'),el=>{const val=n=>el.querySelector('[name="'+n+'"]').value.trim();return {label:val('label'),phase:val('phase'),date:val('due')||null,cents:Math.round(Number(val('amount'))*100)}});
+ const sum=rows.reduce((n,r)=>n+r.cents,0),price=siteBalance(s).price;
+ if(!rows.length||rows.length>12||rows.some(r=>!r.label||!Number.isSafeInteger(r.cents)||r.cents<1)){msg.textContent='Inserisci un nome e un importo positivo per ogni rata.';return}
+ if(sum!==price){msg.textContent='Le rate sommano '+money(sum/100)+'. Il totale da raggiungere è '+money(price/100)+'.';return}
+ button.disabled=true;msg.textContent='Salvataggio…';
+ try{
+  let q=sb.from('sites').update({payment_plan:rows}).eq('id',s.id).eq('workspace_id',s.workspace_id).eq('contract_value',s.contract_value).is('deleted_at',null);
+  q=s.payment_plan==null?q.is('payment_plan',null):q.filter('payment_plan','eq',JSON.stringify(s.payment_plan));
+  const {data,error}=await q.select('id,payment_plan').maybeSingle();if(error)throw error;
+  if(!data)throw new Error('Il cantiere è cambiato. Ricarica la scheda prima di salvare.');
+  s.payment_plan=data.payment_plan;render();toast('Piano pagamenti salvato');
+ }catch(err){msg.textContent=err.message||'Piano non salvato';button.disabled=false}
+};
+window.appPlanReceipt=()=>{
+ const s=site(S.siteDetailId);if(!s||!Array.isArray(s.payment_plan))return;
+ const rows=planAmounts(s.payment_plan,siteBalance(s).paid),r=rows.find(x=>x.remaining);if(!r)return;
+ S.form='receipt';S.tab='add';render();const f=$('#entry');f.elements.site_id.value=s.id;window.appReceiptSiteChanged(s.id);
+ f.elements.amount.value=(r.remaining/100).toFixed(2);f.elements.receipt_type.value=r.index===rows.length-1?'balance':'advance';f.elements.note.value=r.label;
+};
 function siteDetailPage(s){
  const t=siteTotals(s),h=t.workedHours,contract=Number(s.contract_value||0),checks=[];
  const opMatch=String(s.notes||'').match(/=== LAVORAZIONI OPERATIVE [^\n]* ===\s*([\s\S]*?)\s*=== FINE LAVORAZIONI OPERATIVE ===/);
@@ -162,7 +227,7 @@ function siteDetailPage(s){
  const plannedRows=t.receivables.map(x=>item(x.title||x.contact_name||'Incasso previsto',[x.metadata?.due_state==='now'?'Da incassare ora':'Previsto',x.metadata?.due_when,x.details].filter(Boolean).join(' · '),money(x.amount))).join('');
  const materials=S.materials.filter(x=>x.site_id===s.id).map(x=>item(x.item,[x.quantity?`${x.quantity} ${x.unit||''}`:'',x.note,x.status==='requested'?'Da comprare':''].filter(Boolean).join(' · '),'<span class="badge">Materiale</span>')).join('');
  const b=siteBalance(s),siteMoney=contract>0?money(contract):'Non indicato',statusAction=s.status==='completed'?`<button class="secondary" onclick="appSetSiteStatus('${s.id}','active')">Riapri cantiere</button>`:['planned','active','paused'].includes(s.status)?`<button class="secondary" onclick="appSetSiteStatus('${s.id}','completed')">Segna cantiere completato</button>`:'';
- return `<button class="secondary" onclick="appSite(null)">‹ Tutti i cantieri</button><div class="pagehead" style="margin-top:16px"><h1>${esc(s.client_name||s.name)}</h1><p>${esc([s.name,s.location,status].filter(Boolean).join(' · '))}</p></div>${statusAction?`<div class="mini-actions" style="margin:0 0 12px">${statusAction}<small class="muted">Lo stato non modifica incassi o pagamenti.</small></div>`:''}<div class="metrics">${siteMetricButton('quotes','Preventivi / valore cantiere',siteMoney,`${quoteDocuments.length} preventivi archiviati`)}${siteMetricButton('invoices','Fatturato',money(t.invoiceAmount),`${t.invoices.length} fatture registrate`)}<div class="metric"><small>Incassato in scheda</small><b>${money(t.registeredReceived)}</b><em>ricevute dettagliate ${money(t.receiptTotal)}</em></div><div class="metric"><small>Da incassare sul cantiere</small><b>${b.due===null?'Da definire':money(b.due/100)}</b><em>${b.due===null?'Inserisci il valore dei lavori':b.over?'Incassi oltre il valore di '+money(b.over/100):'Valore lavori meno incassi ricevuti'}</em></div>${t.invoices.length?`<div class="metric"><small>Residuo fatture</small><b>${money(t.invoiceOpen)}</b><em>sulle sole fatture emesse</em></div>`:''}<div class="metric"><small>Ore lavorate</small><b>${h} h</b><em>${t.laborRecords} registrazioni, incluso lo storico</em></div><div class="metric"><small>Costi operai</small><b>${money(t.laborCost)}</b><em>a ore, prezzo fisso e storico</em></div><div class="metric"><small>Altre spese</small><b>${money(t.costTotal)}</b><em>${t.entries.length} registrazioni</em></div><div class="metric"><small>Costi totali</small><b>${money(t.totalCosts)}</b><em>importi registrati · da pagare ${money(t.unpaidCosts)}</em></div></div>${siteDocumentPanel}${operational?card('Lavorazioni operative · da eseguire',operationalRows):''}${card('Verifica cantiere',`<div class="item"><div><b>Completezza scheda</b><small>Stato archivio: ${esc(s.data_completeness||'da definire')}</small></div><span class="badge ${s.data_completeness==='complete'?'':'gray'}">${s.data_completeness==='complete'?'Completa':'Da completare'}</span></div>${checks.join('')}`)}${card('Incassi ricevuti',receiptRows)}${card('Ore e costi operai',laborRows)}${card('Spese del cantiere',costRows)}${card('Incassi previsti',plannedRows)}${card('Materiali da acquistare',materials)}${card('Programma del cantiere',programRows(programEvents().filter(x=>x.type==='schedule'&&x.site_id===s.id)))}${s.planned_start_date||s.planned_end_date?card('Date del cantiere',item('Programma',[s.planned_start_date?`Inizio ${dateLabel(s.planned_start_date)}`:'',s.planned_end_date?`Fine ${dateLabel(s.planned_end_date)}`:''].filter(Boolean).join(' · '),s.estimated_workdays?`${s.estimated_workdays} gg`:'')):''}<div class="notice">Il residuo delle fatture è calcolato dalle fatture registrate. Il residuo sul valore cantiere è solo un confronto con l’incassato in scheda.</div>`
+ return `<button class="secondary" onclick="appSite(null)">‹ Tutti i cantieri</button><div class="pagehead" style="margin-top:16px"><h1>${esc(s.client_name||s.name)}</h1><p>${esc([s.name,s.location,status].filter(Boolean).join(' · '))}</p></div>${statusAction?`<div class="mini-actions" style="margin:0 0 12px">${statusAction}<small class="muted">Lo stato non modifica incassi o pagamenti.</small></div>`:''}<div class="metrics">${siteMetricButton('quotes','Preventivi / valore cantiere',siteMoney,`${quoteDocuments.length} preventivi archiviati`)}${siteMetricButton('invoices','Fatturato',money(t.invoiceAmount),`${t.invoices.length} fatture registrate`)}<div class="metric"><small>Incassato in scheda</small><b>${money(t.registeredReceived)}</b><em>ricevute dettagliate ${money(t.receiptTotal)}</em></div><div class="metric"><small>Da incassare sul cantiere</small><b>${b.due===null?'Da definire':money(b.due/100)}</b><em>${b.due===null?'Inserisci il valore dei lavori':b.over?'Incassi oltre il valore di '+money(b.over/100):'Valore lavori meno incassi ricevuti'}</em></div>${t.invoices.length?`<div class="metric"><small>Residuo fatture</small><b>${money(t.invoiceOpen)}</b><em>sulle sole fatture emesse</em></div>`:''}<div class="metric"><small>Ore lavorate</small><b>${h} h</b><em>${t.laborRecords} registrazioni, incluso lo storico</em></div><div class="metric"><small>Costi operai</small><b>${money(t.laborCost)}</b><em>a ore, prezzo fisso e storico</em></div><div class="metric"><small>Altre spese</small><b>${money(t.costTotal)}</b><em>${t.entries.length} registrazioni</em></div><div class="metric"><small>Costi totali</small><b>${money(t.totalCosts)}</b><em>importi registrati · da pagare ${money(t.unpaidCosts)}</em></div></div>${siteDocumentPanel}${sitePlanPanel(s,t,b)}${operational?card('Lavorazioni operative · da eseguire',operationalRows):''}${card('Verifica cantiere',`<div class="item"><div><b>Completezza scheda</b><small>Stato archivio: ${esc(s.data_completeness||'da definire')}</small></div><span class="badge ${s.data_completeness==='complete'?'':'gray'}">${s.data_completeness==='complete'?'Completa':'Da completare'}</span></div>${checks.join('')}`)}${card('Incassi ricevuti',receiptRows)}${card('Ore e costi operai',laborRows)}${card('Spese del cantiere',costRows)}${plannedRows?card('Altre previsioni inserite',plannedRows):''}${card('Materiali da acquistare',materials)}${card('Programma del cantiere',programRows(programEvents().filter(x=>x.type==='schedule'&&x.site_id===s.id)))}${s.planned_start_date||s.planned_end_date?card('Date del cantiere',item('Programma',[s.planned_start_date?`Inizio ${dateLabel(s.planned_start_date)}`:'',s.planned_end_date?`Fine ${dateLabel(s.planned_end_date)}`:''].filter(Boolean).join(' · '),s.estimated_workdays?`${s.estimated_workdays} gg`:'')):''}<div class="notice">Il residuo delle fatture è calcolato dalle fatture registrate. Il residuo sul valore cantiere è solo un confronto con l’incassato in scheda.</div>`
 }
 function input(label,name,type='text',opts={}){return `<label>${label}</label><input name="${name}" type="${type}" ${opts.value!==undefined?`value="${esc(opts.value)}"`:''} ${opts.step?`step="${opts.step}"`:''} ${opts.required?'required':''} ${opts.min!==undefined?`min="${opts.min}"`:''} placeholder="${opts.placeholder||''}">`}
 function siteSelect(required=false,selected='',allowNew=false,onchange=''){return `<label>Cantiere</label><select name="site_id" ${required?'required':''} ${onchange?`onchange="${esc(onchange)}"`:''}><option value="">${required?'Seleziona cantiere':'Generale / nessun cantiere'}</option>${allowNew?'<option value="__new__">＋ Nuovo cantiere</option>':''}${S.sites.filter(s=>!s.deleted_at).map(s=>`<option value="${s.id}" ${s.id===selected?'selected':''}>${esc(s.client_name||s.name)}</option>`).join('')}</select>`}
