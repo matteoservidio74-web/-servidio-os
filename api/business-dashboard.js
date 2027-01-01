@@ -11,6 +11,6 @@ export default async function handler(req,res){
  if(!Number.isInteger(year)||year<2000||year>2100)return res.status(400).json({error:'Anno non valido'});
  const s=await loadBusinessContext({base:BASE,key:KEY,token:auth.slice(7),userId:user.id,year});
  if(!s.companies.length)return res.status(403).json({error:'Accesso amministrativo finanziario necessario'});
- return res.status(200).json({year:s.year,as_of:s.as_of,companies:s.companies.map(c=>({name:c.name,workspace_id:c.workspace_id,missing:c.missing,summary:c.summary,clients:c.data.clients,estimates:c.data.estimates,sites:c.data.sites,schedule:c.data.company_schedule,tasks:c.data.worker_tasks,materials:c.data.material_requests,photos:c.data.photo_records,documents:c.data.estimate_documents,costs:c.data.cost_entries,receipts:c.data.cash_receipts}))});
+ return res.status(200).json({year:s.year,as_of:s.as_of,companies:s.companies.map(c=>({name:c.name,workspace_id:c.workspace_id,missing:c.missing,summary:c.summary,clients:c.data.clients,estimates:c.data.estimates,sites:c.data.sites,schedule:c.data.company_schedule,tasks:c.data.worker_tasks,materials:c.data.material_requests,photos:c.data.photo_records,documents:c.data.estimate_documents,costs:c.data.cost_entries,receipts:c.data.cash_receipts,invoices:c.data.invoices,hours:c.data.time_entries,labor:c.data.site_labor_adjustments,deadlines:c.data.deadlines}))});
  }catch{return res.status(503).json({error:'Dati temporaneamente non disponibili: riprova'});}
 }
