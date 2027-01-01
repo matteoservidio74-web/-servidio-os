@@ -170,10 +170,13 @@ function sitePlanPanel(s,t,b){
  const rows=planAmounts(saved,b.paid),pending=rows.filter(r=>r.remaining>0);
  const difference=b.price-rows.reduce((n,r)=>n+r.cents,0);
  const warning=difference?'<p class="notice">Il valore cantiere è cambiato: differenza rispetto al piano '+money(difference/100)+'. Controlla gli extra e aggiorna le rate.</p>':'';
- const details=pending.map((r,i)=>item(r.label,[i===0?'Prossima rata':'',r.phase,r.date?dateLabel(r.date):'',r.paid?'Importo residuo':''].filter(Boolean).join(' · '),money(r.remaining/100))).join('');
+ const details=rows.map(r=>{
+  if(r.remaining===0)return item(r.label,r.phase||'','<span class="badge"><span aria-hidden="true">✓</span> Incassato</span>');
+  return item(r.label,[r===pending[0]?'Prossima rata':'',r.phase,r.date?dateLabel(r.date):'',r.paid?'Importo residuo':''].filter(Boolean).join(' · '),money(r.remaining/100));
+ }).join('');
  const total=pending.length>1?item('Totale da incassare','',money(pending.reduce((n,r)=>n+r.remaining,0)/100)):'';
  const issue=(Math.abs(t.registeredReceived-t.receiptTotal)>.009||t.receipts.some(x=>!x.date_confirmed))?'<p class="notice">Controlla le ricevute nella sezione Incassi ricevuti.</p>':'';
- return card('Piano pagamenti',(details||'<p>Nessuna rata da incassare.</p>')+total+warning+issue+editor);
+ return card('Piano pagamenti',details+(pending.length?'':'<p>Nessuna rata da incassare.</p>')+total+warning+issue+editor);
 }
 window.appPlanPreset=value=>{
  const patterns={'60/30/10':[60,30,10],'60/40':[60,40],'50/50':[50,50],'100':[100]};
