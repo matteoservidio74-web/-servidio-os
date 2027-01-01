@@ -1,6 +1,6 @@
 /* Quick notebook. Shopping entries use the same material_requests as Programma. */
 window.ServidioNotes = {
- bind({S,sb,esc,siteLabel,updateMaterial,onMaterialsChanged}) {
+ bind({S,sb,esc,siteLabel,editMaterial,setMaterialBought,removeMaterial,onMaterialsChanged}) {
   const panel=document.querySelector('#field-notes');
   const get=selector=>panel.querySelector(selector);
   const fields='id,workspace_id,site_id,kind,body,revision,created_at';
@@ -100,7 +100,9 @@ window.ServidioNotes = {
     return `<article class="notebook-record">
       <small>Materiale · ${esc(site)} · ${esc(date(row.created_at))}</small>
       <p>${esc(row.item)}</p>${auxiliary?'<p>'+esc(auxiliary)+'</p>':''}
+      <div class="mini-actions"><button class="secondary" type="button" data-edit-material="${i}">Modifica</button>
       <button class="secondary" type="button" data-row="${i}">Segna acquistato</button>
+      <button class="secondary note-delete" type="button" data-remove-material="${i}">Elimina</button></div>
     </article>`;
    }).join(''):'<p class="muted">'+(material?'Nessun materiale da acquistare.':'Nessuna annotazione salvata.')+'</p>';
    get('[data-more]').hidden=!more;
@@ -195,9 +197,8 @@ window.ServidioNotes = {
    if(kind()==='material') {
     setBusy(true);
     try {
-     const now=new Date().toISOString();
-     await updateMaterial(row.id,{status:'purchased',purchased_by:S.user.id,purchased_at:now,resolved_at:now},rows);
-     onMaterialsChanged([],row.id);get('[data-message]').textContent='Materiale segnato come acquistato.';await loadRows();
+     await setMaterialBought(row,true,rows);
+     onMaterialsChanged([{...row,status:'purchased'}]);get('[data-message]').textContent='Materiale segnato come acquistato.';await loadRows();
     } catch(error){get('[data-message]').textContent=error.message||'Aggiornamento non riuscito.'}
     finally{setBusy(false)}
     return;
@@ -237,6 +238,20 @@ window.ServidioNotes = {
    get('[data-list]').onclick=async e=>{
     const button=e.target.closest('button');
     if(!button||busy)return;
+    if(button.hasAttribute('data-edit-material')){
+     const row=rows[Number(button.dataset.editMaterial)];
+     if(row)editMaterial(row,()=>active()&&loadRows());
+     return;
+    }
+    if(button.hasAttribute('data-remove-material')){
+     const row=rows[Number(button.dataset.removeMaterial)];
+     if(!row)return;
+     setBusy(true);
+     try{if(await removeMaterial(row,rows)){onMaterialsChanged([],row.id);get('[data-message]').textContent='Materiale eliminato.';await loadRows()}}
+     catch(error){get('[data-message]').textContent=error.message||'Eliminazione non riuscita.'}
+     finally{setBusy(false)}
+     return;
+    }
     if(!button.hasAttribute('data-delete')){useRow(Number(button.dataset.row));return}
     const row=rows[Number(button.dataset.delete)];
     if(!row||kind()==='material')return;
