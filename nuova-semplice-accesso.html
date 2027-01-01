@@ -246,11 +246,9 @@ function fiscalPanel(year,received){
  if(received>r.incomeExit)alert='Superate entrambe le soglie di uscita in corso d’anno: verifica subito IVA e imposte sui redditi.';
  else if(received>r.vatExit)alert='Superata la soglia IVA di uscita in corso d’anno e la soglia ordinaria per i redditi. Verifica subito la fatturazione con il commercialista.';
  else if(received>r.vat)alert='Superata la soglia IVA ordinaria: verifica il regime IVA per l’anno successivo.';
- const prev=fiscalRules(year-1),prevCash=receiptSum(S.receipts.filter(x=>x.date_confirmed&&receiptYear(x)===year-1));
- const review=prev&&prevCash>prev.vat?'<p><strong>Verifica il regime di inizio anno.</strong> Nel '+(year-1)+' risultano '+money(prevCash)+' di incassi confermati, oltre la soglia registrata di '+money(prev.vat)+'. Fai verificare gli importi e l’inquadramento IVA e redditi al commercialista.</p>':'';
  return title+thresholdLine('Soglia ordinaria IVA',received,r.vat)+thresholdLine('Soglia ordinaria redditi',received,r.income)+
   '<small class="muted">Conteggio per anno di incasso, inclusi gli acconti e gli incassi senza fattura. Le fatture ancora da incassare restano nel fatturato.</small>'+
-  (alert?'<p><strong>'+alert+'</strong></p>':'')+review+
+  (alert?'<p><strong>'+alert+'</strong></p>':'')+
   '<details style="margin-top:10px"><summary>Quando cambiano le regole</summary><p>Le soglie ordinarie determinano il regime dell’anno successivo, se sono rispettati anche gli altri requisiti. In corso d’anno, oltre '+money(r.vatExit)+' si esce dal regime di franchigia IVA; oltre '+money(r.incomeExit)+' si esce dal forfettario anche per i redditi.</p><a href="https://www.gazzettaufficiale.it/eli/gu/2026/12/30/302/so/48/sg/pdf#page=16" target="_blank" rel="noopener noreferrer">Legge di bilancio 2027 · art. 1, comma 30</a></details></div>';
 }
 function finance(){
