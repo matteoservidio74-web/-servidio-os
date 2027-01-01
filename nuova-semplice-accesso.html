@@ -268,14 +268,38 @@ function siteBalancesPanel(){
  return card('Da incassare per cantiere',`<div class="item"><div><b>Totale ancora da incassare</b><small>Tutti gli anni · ditta selezionata. Valore dei lavori meno gli incassi, anche se non fatturati. Include i lavori da iniziare.</small></div><strong class="value">${money(amount/100)}</strong></div>${open.map(row).join('')||'<div class="empty">Nessun saldo aperto con valore definito.</div>'}${more('Cantieri da verificare',checks)}${more('Cantieri saldati',settled)}`);
 }
 function incomingForecasts(){
- const invoices=S.invoices.filter(x=>!['cancelled','draft'].includes(x.status)&&Number(x.amount||0)>Number(x.collected_amount||0)).map(x=>({date:invoiceDueDate(x),title:'Fattura '+(x.number||'')+' · '+x.customer_name,sub:[siteLabel(x.site_id),'Residuo '+money(Number(x.amount||0)-Number(x.collected_amount||0)),'Da fattura'].filter(Boolean).join(' · '),amount:Number(x.amount||0)-Number(x.collected_amount||0)}));
- const invoiceIds=new Set(S.invoices.map(x=>x.id)),items=S.items.filter(x=>x.item_type==='receivable'&&!['done','cancelled'].includes(x.status)&&(!x.metadata?.invoice_id||!invoiceIds.has(x.metadata.invoice_id))).map(x=>({date:x.due_at?new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Rome',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(x.due_at)):'',title:x.title||x.contact_name||'Incasso previsto',sub:[siteLabel(x.site_id),x.category==='acconto'?'Acconto previsto':x.category==='saldo'?'Saldo previsto':'Incasso previsto',x.metadata?.invoiceable===false?'Non fatturabile':'',x.details].filter(Boolean).join(' · '),amount:Number(x.amount||0)}));
+ const invoices=S.invoices.filter(x=>!['cancelled','draft'].includes(x.status)&&Number(x.amount||0)>Number(x.collected_amount||0)).map(x=>({invoiceId:x.id,date:invoiceDueDate(x),title:'Fattura '+(x.number||'')+' · '+x.customer_name,sub:[siteLabel(x.site_id),'Residuo '+money(Number(x.amount||0)-Number(x.collected_amount||0)),'Da fattura'].filter(Boolean).join(' · '),amount:Number(x.amount||0)-Number(x.collected_amount||0)}));
+ const invoiceIds=new Set(S.invoices.map(x=>x.id)),items=S.items.filter(x=>x.item_type==='receivable'&&!['done','cancelled'].includes(x.status)&&(!x.metadata?.invoice_id||!invoiceIds.has(x.metadata.invoice_id))).map(x=>({forecastId:x.id,date:x.due_at?new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Rome',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(x.due_at)):'',title:x.title||x.contact_name||'Incasso previsto',sub:[siteLabel(x.site_id),x.category==='acconto'?'Acconto previsto':x.category==='saldo'?'Saldo previsto':'Incasso previsto',x.metadata?.invoiceable===false?'Non fatturabile':'',x.details].filter(Boolean).join(' · '),amount:Number(x.amount||0)}));
  const all=[...invoices,...items],current=monthKey(0),next=monthKey(1),name=k=>new Intl.DateTimeFormat('it-IT',{month:'long',year:'numeric',timeZone:'Europe/Rome'}).format(new Date(k+'-01T12:00:00'));
- const rows=xs=>xs.length?xs.sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')).map(x=>item(x.title,[x.date?dateLabel(x.date):'Data da definire',x.date&&x.date<today()?'Scaduto':'',x.sub].filter(Boolean).join(' · '),money(x.amount))).join(''):'<div class="empty">Nessun incasso previsto</div>';
+ const rows=xs=>xs.length?xs.sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')).map(x=>item(x.title,[x.date?dateLabel(x.date):'Data da definire',x.date&&x.date<today()?'Scaduto':'',x.sub].filter(Boolean).join(' · '),money(x.amount)+(x.forecastId?`<label class="paycheck"><input type="checkbox" onchange="appCloseReceivedForecast('${esc(x.forecastId)}',this)"> Già incassato</label>`:`<div class="mini-actions"><button type="button" class="secondary" onclick="appReceiveInvoice('${esc(x.invoiceId)}')">Registra incasso</button></div>`))).join(''):'<div class="empty">Nessun incasso previsto</div>';
  const section=(title,key)=>{const xs=all.filter(x=>x.date&&x.date.slice(0,7)===key),sum=xs.reduce((n,x)=>n+x.amount,0);return '<div class="sectiontitle"><h2>'+title+' · '+name(key)+'</h2><small>'+money(sum)+'</small></div><div class="card">'+rows(xs)+'</div>'};
  const undated=all.filter(x=>!x.date);
  return section('Da incassare questo mese',current)+section('Da incassare il prossimo mese',next)+(undated.length?'<div class="sectiontitle"><h2>Incassi previsti · data da definire</h2></div><div class="card">'+rows(undated)+'</div>':'');
 }
+// Completing a manual forecast must not add another receipt or change any invoice.
+window.appCloseReceivedForecast=async (id,input)=>{
+ const p=S.items.find(x=>x.id===id&&x.item_type==='receivable'),wid=S.workspace,uid=S.user?.id;
+ if(!input.checked||S.loading||!uid||!p||['done','cancelled'].includes(p.status)){input.checked=false;return}
+ if(!window.confirm((p.title||'Incasso previsto')+' · '+money(p.amount)+'\n\nHai già registrato questo pagamento? La spunta chiude solo la previsione. Se devi ancora registrare i soldi ricevuti, usa Inserisci → Incasso.')){input.checked=false;return}
+ input.disabled=true;
+ try{
+  const time=new Date().toISOString();
+  const {data,error}=await sb.from('personal_items').update({status:'done',completed_at:time,updated_at:time}).eq('id',id).eq('workspace_id',wid).eq('user_id',uid).eq('item_type','receivable').eq('status',p.status).select('id,status').maybeSingle();
+  if(error)throw error;
+  if(S.workspace!==wid)return;
+  if(!data){await load();render();toast('Previsione già modificata. Elenco aggiornato.');return}
+  for(const list of [S.items,S.calendarItems||[]]){const same=list.find(x=>x.id===id);if(same)same.status=data.status}
+  render();toast('Previsione chiusa · nessun nuovo incasso');
+ }catch(e){input.checked=false;input.disabled=false;pageError(e)}
+};
+window.appReceiveInvoice=id=>{
+ const inv=S.invoices.find(x=>x.id===id);if(!inv||S.loading||['draft','cancelled'].includes(inv.status))return;
+ const due=Math.round((Number(inv.amount)-Number(inv.collected_amount||0))*100);
+ if(!Number.isFinite(due)||due<=0)return;
+ S.form='receipt';S.tab='add';render();const f=$('#entry');
+ f.elements.site_id.value=inv.site_id||'';window.appReceiptSiteChanged(f.elements.site_id.value);
+ f.elements.invoice_id.value=id;f.elements.amount.value=(due/100).toFixed(2);f.elements.receipt_type.value='balance';
+};
 // Legge 30 dicembre 2026 n. 242, art. 1 comma 30. Two separate tests from 2027.
 const fiscalRulesByYear={2027:{vat:85000,income:100000,vatExit:100000,incomeExit:115000}};
 function receiptYear(row){return row.received_date?Number(String(row.received_date).slice(0,4)):Number(row.fiscal_year)}
