@@ -6,12 +6,80 @@ window.ServidioNotes = {
   const fields='id,workspace_id,site_id,kind,body,revision,created_at';
   const materialFields='id,site_id,item,quantity,unit,note,status,priority,created_at';
   const pageSize=25;
-  let workspace,editing,retry,rows=[],more=false,epoch=0,busy=false;
+  let workspace,editing,retry,siteEditorId=null,rows=[],more=false,epoch=0,busy=false;
   const form=()=>get('form');
   const kind=()=>form().elements.kind.value;
   const destination=()=>form().elements.site_id.value||null;
   const date=value=>new Intl.DateTimeFormat('it-IT',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/Rome'}).format(new Date(value));
   const active=()=>panel.open&&S.workspace===workspace;
+
+  function renderNote(row,index,includeSite) {
+   const kindLabel=row.kind==='measurement'?'Misure':'Appunto';
+   const label=[kindLabel,includeSite&&(row.site_id?siteLabel(row.site_id):'Generale'),date(row.created_at)].filter(Boolean).join(' · ');
+   return `<article class="notebook-record"><small>${esc(label)}</small><p>${esc(row.body)}</p>
+    <div class="mini-actions"><button class="secondary" type="button" data-row="${index}">Modifica</button>
+    <button class="secondary note-delete" type="button" data-delete="${index}">Elimina</button></div></article>`;
+  }
+  async function deleteNote(row) {
+   const name=row.site_id?siteLabel(row.site_id):'Note generali';
+   const preview=row.body.length>85?row.body.slice(0,85)+'…':row.body;
+   if(!confirm('Eliminare «'+preview+'» da '+name+'?'))return false;
+   const result=await sb.from('workspace_field_notes').delete().eq('workspace_id',row.workspace_id)
+     .eq('id',row.id).eq('revision',row.revision).select('id').maybeSingle();
+   if(result.error)throw result.error;
+   if(!result.data){
+    const current=await sb.from('workspace_field_notes').select('id').eq('workspace_id',row.workspace_id).eq('id',row.id).maybeSingle();
+    if(current.error)throw current.error;
+    if(current.data)throw Error('La nota è stata modificata. Rileggila prima di eliminarla.');
+   }
+   return true;
+  }
+  let refreshSite=null;
+  window.ServidioNotes.mountSite=()=>{
+   refreshSite=null;
+   const host=document.querySelector('#site-field-notes');
+   if(!host||!S.siteDetailId)return;
+   const siteId=S.siteDetailId,wid=S.workspace,list=host.querySelector('[data-site-notes-list]'),
+     moreButton=host.querySelector('[data-site-more]'),message=host.querySelector('[data-site-message]');
+   const batchSize=4;
+   let records=[],sequence=0;
+   async function fetchNotes(append=false){
+    const version=++sequence,offset=append?records.length:0;
+    moreButton.hidden=true;
+    try {
+     const {data,error}=await sb.from('workspace_field_notes').select(fields).eq('workspace_id',wid).eq('site_id',siteId)
+       .order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+batchSize);
+     if(error)throw error;
+     if(!host.isConnected||version!==sequence)return;
+     const page=data.slice(0,batchSize);
+     if(!append)records=[];
+     const existing=new Set(records.map(r=>r.id));
+     records.push(...page.filter(r=>!existing.has(r.id)));
+     list.innerHTML=records.length?records.map((r,i)=>renderNote(r,i,false)).join(''):'<p class="muted">Nessun appunto o misura per questo cantiere.</p>';
+     moreButton.hidden=data.length<=batchSize;
+    } catch(error) {
+     if(!host.isConnected||version!==sequence)return;
+     list.innerHTML='<p class="muted">Appunti non disponibili.</p><button type="button" class="secondary" data-retry>Riprova</button>';
+    }
+   }
+   moreButton.onclick=()=>fetchNotes(true);
+   list.onclick=async e=>{
+    const button=e.target.closest('button');
+    if(!button||list.inert)return;
+    if(button.hasAttribute('data-retry')){fetchNotes();return}
+    const removing=button.hasAttribute('data-delete');
+    const row=records[Number(removing?button.dataset.delete:button.dataset.row)];
+    if(!row)return;
+    if(!removing){window.appOpenNotes(row);return}
+    list.inert=true;message.textContent='';
+    try{
+     if(await deleteNote(row)){message.textContent='Nota eliminata.';await fetchNotes()}
+    }catch(error){message.textContent=error.message||'Eliminazione non riuscita.';await fetchNotes()}
+    finally{list.inert=false}
+   };
+   refreshSite=()=>fetchNotes();
+   fetchNotes();
+  };
 
   function editorLabels() {
    const material=kind()==='material',measure=kind()==='measurement';
@@ -25,14 +93,14 @@ window.ServidioNotes = {
    const material=kind()==='material';
    get('[data-list-title]').textContent=(material?'Da acquistare':'Annotazioni salvate')+(destination()?'':' · tutti i cantieri');
    get('[data-list]').innerHTML=rows.length?rows.map((row,i)=>{
-    const label=material?'Materiale':row.kind==='measurement'?'Misure':'Appunto';
+    if(!material)return renderNote(row,i,true);
     const site=row.site_id?siteLabel(row.site_id):'Generale';
     const qty=material&&row.quantity!=null?[row.quantity,row.unit].filter(Boolean).join(' '):'';
     const auxiliary=[qty,material&&row.note].filter(Boolean).join(' · ');
     return `<article class="notebook-record">
-      <small>${esc(label)} · ${esc(site)} · ${esc(date(row.created_at))}</small>
-      <p>${esc(material?row.item:row.body)}</p>${auxiliary?'<p>'+esc(auxiliary)+'</p>':''}
-      <button class="secondary" type="button" data-row="${i}">${material?'Segna acquistato':'Modifica'}</button>
+      <small>Materiale · ${esc(site)} · ${esc(date(row.created_at))}</small>
+      <p>${esc(row.item)}</p>${auxiliary?'<p>'+esc(auxiliary)+'</p>':''}
+      <button class="secondary" type="button" data-row="${i}">Segna acquistato</button>
     </article>`;
    }).join(''):'<p class="muted">'+(material?'Nessun materiale da acquistare.':'Nessuna annotazione salvata.')+'</p>';
    get('[data-more]').hidden=!more;
@@ -62,7 +130,7 @@ window.ServidioNotes = {
    }
   }
   function resetEditor() {
-   editing=null;retry=null;form().elements.body.value='';editorLabels();
+   editing=null;retry=null;siteEditorId=null;form().elements.body.value='';editorLabels();
   }
   function setBusy(value) {
    busy=value;get('fieldset').disabled=value;get('[data-close]').disabled=value;
@@ -112,7 +180,11 @@ window.ServidioNotes = {
     } else {
      await insertRows('workspace_field_notes',[{id:retry.ids[0],workspace_id:workspace,site_id:siteId,kind:type,body}],fields);
     }
-    resetEditor();message.textContent=material?(lines.length===1?'Materiale salvato.':lines.length+' materiali salvati.'):'Nota salvata.';
+    const returnToSite=editing&&siteEditorId===editing.id;
+    if(!material)refreshSite?.();
+    resetEditor();
+    if(returnToSite){panel.close();return}
+    message.textContent=material?(lines.length===1?'Materiale salvato.':lines.length+' materiali salvati.'):'Nota salvata.';
     await loadRows();
    } catch(error){message.textContent=error.message||'Salvataggio non riuscito. Riprova.'}
    finally{setBusy(false)}
@@ -130,6 +202,9 @@ window.ServidioNotes = {
     finally{setBusy(false)}
     return;
    }
+   startEdit(row);
+  }
+  function startEdit(row){
    if(form().elements.body.value.trim()&&!confirm('Sostituire il testo che stai scrivendo con la nota da modificare?'))return;
    if(row.site_id&&!S.sites.some(s=>s.id===row.site_id&&!s.deleted_at)){
     get('[data-message]').textContent='Il cantiere di questa nota non è più disponibile.';return;
@@ -138,9 +213,9 @@ window.ServidioNotes = {
    form().elements.site_id.value=row.site_id||'';form().elements.body.value=row.body;
    get('[data-message]').textContent='';editorLabels();loadRows();form().elements.body.focus();
   }
-  window.appOpenNotes=()=>{
+  window.appOpenNotes=(rowToEdit=null)=>{
    if(S.loading||!S.user||!S.workspace||panel.open)return;
-   workspace=S.workspace;editing=null;retry=null;busy=false;
+   workspace=S.workspace;editing=null;retry=null;busy=false;siteEditorId=rowToEdit?.id||null;
    const selected=S.tab==='sites'?S.siteDetailId:null;
    const options=S.sites.filter(s=>!s.deleted_at).map(s=>`<option value="${esc(s.id)}"${s.id===selected?' selected':''}>${esc(s.name||s.client_name)}</option>`).join('');
    panel.innerHTML=`<div class="notebook-head"><h2 id="notebook-title">Note</h2><button class="secondary" type="button" data-close>Chiudi</button></div>
@@ -159,10 +234,25 @@ window.ServidioNotes = {
    form().onchange=e=>{if(['kind','site_id'].includes(e.target.name)){editorLabels();get('[data-message]').textContent='';loadRows()}};
    get('[data-close]').onclick=()=>{if(canClose())panel.close()};
    get('[data-cancel-edit]').onclick=()=>{resetEditor();get('[data-message]').textContent='';loadRows()};
-   get('[data-list]').onclick=e=>{const b=e.target.closest('button[data-row]');if(b)useRow(Number(b.dataset.row))};
+   get('[data-list]').onclick=async e=>{
+    const button=e.target.closest('button');
+    if(!button||busy)return;
+    if(!button.hasAttribute('data-delete')){useRow(Number(button.dataset.row));return}
+    const row=rows[Number(button.dataset.delete)];
+    if(!row||kind()==='material')return;
+    setBusy(true);
+    try{
+     if(await deleteNote(row)){
+      if(editing?.id===row.id)resetEditor();
+      get('[data-message]').textContent='Nota eliminata.';refreshSite?.();await loadRows();
+     }
+    }catch(error){get('[data-message]').textContent=error.message||'Eliminazione non riuscita.';refreshSite?.();await loadRows()}
+    finally{setBusy(false)}
+   };
    get('[data-more]').onclick=()=>loadRows(true);
    get('[data-reload]').onclick=e=>{e.currentTarget.hidden=true;loadRows()};
-   editorLabels();panel.showModal();loadRows();
+   editorLabels();panel.showModal();
+   if(rowToEdit&&rowToEdit.workspace_id===workspace&&rowToEdit.site_id===selected)startEdit(rowToEdit);else loadRows();
   };
   function canClose(){
    return !busy&&(!form().elements.body.value.trim()||confirm('Chiudere senza salvare il testo?'));
